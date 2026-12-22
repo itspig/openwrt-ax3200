@@ -22,6 +22,9 @@ msgstr "Обычный дом: телефоны, ТВ, ноутбуки, игр�
 msgid "A wired gaming PC gains nothing from this mode."
 msgstr "Проводному игровому ПК этот режим ничего не даёт."
 
+msgid "AX3200 / Redmi AX6S"
+msgstr "AX3200 / Redmi AX6S"
+
 msgid "Active mode"
 msgstr "Действующий режим"
 
@@ -190,6 +193,9 @@ msgstr "Задаёт ускорение потоков, WED, bridger, распр
 msgid "Slightly lower latency when the network is quiet: the CPU stays at its maximum clock (performance governor)."
 msgstr "Чуть ниже задержка, когда сеть не нагружена: CPU всё время работает на максимальной частоте (регулятор performance)."
 
+msgid "Support the project"
+msgstr "Поддержать проект"
+
 msgid "The CPU stays at its maximum clock (performance governor): the router runs about 2 °C warmer."
 msgstr "CPU всё время работает на максимальной частоте (регулятор performance): роутер теплее примерно на 2 °C."
 
@@ -279,3 +285,6 @@ msgstr "программное"
 
 msgid "steering %s"
 msgstr "распределение %s"
+
+msgid "☕ Enjoying this build?"
+msgstr "☕ Нравится сборка?"

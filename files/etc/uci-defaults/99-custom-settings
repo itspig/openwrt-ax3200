@@ -7,8 +7,9 @@
 # configuration: a marker is stored in /etc/config/ax3200, which sysupgrade
 # keeps together with the rest of /etc/config. This way user changes, e.g.
 # disabling flow offloading in favour of SQM, survive firmware upgrades.
-# Only the collectd include cleanup and the release name below run on every flash; the bridger
-# and packet steering defaults have their own markers.
+# Only the collectd include cleanup, the release name and the modes of /etc/dropbear and root's
+# authorized_keys below run on every flash; the bridger and packet steering defaults have their own
+# markers.
 #
 # Wi-Fi radio defaults are set by /etc/uci-defaults/77_wireless. The list of LuCI themes is
 # brought in line with the installed ones on every boot by /etc/init.d/luci-themes.
@@ -34,6 +35,15 @@ fi
 . /etc/ax3200_release 2>/dev/null
 if [ -n "${RELEASE:-}" ] && ! grep -q "^OPENWRT_RELEASE=.* ${RELEASE#v*-}\"$" /usr/lib/os-release; then
 	sed -i "s/^OPENWRT_RELEASE=\"\(.*\)\"$/OPENWRT_RELEASE=\"\1 ${RELEASE#v*-}\"/" /usr/lib/os-release
+fi
+
+# On every flash: dropbear refuses root's key login when /etc/dropbear/authorized_keys can be
+# written by the group or others (OpenWrt 25.12 after 25.12.6, as up to dropbear 2024.86); the
+# builds up to R16 accepted such a file. It has always refused a group- or world-writable
+# /etc/dropbear, which a settings archive put together on a PC can bring along. Take these write
+# permissions away from both, so that a key login keeps working after the update.
+if [ -f /etc/dropbear/authorized_keys ]; then
+	chmod go-w /etc/dropbear /etc/dropbear/authorized_keys
 fi
 
 # bridger is installed but off by default, once per configuration (it came after the other defaults,
@@ -117,6 +127,8 @@ doh_provider_instance_options() {
 	uci -q show "https-dns-proxy.$1" | sed -n 's/^https-dns-proxy\.[^.]*\.\([^=]*\)=.*/\1/p' | sort
 }
 
+# The package default as shipped, also in older versions: with or without listen_port, and with
+# IPv4-only bootstrap addresses before 2026.05.06-1 (in OpenWrt 25.12 up to 25.12.5)
 doh_providers_are_package_defaults() {
 	doh_provider_sections=$(uci -q show https-dns-proxy | sed -n 's/^https-dns-proxy\.\([^.=]*\)=https-dns-proxy$/\1/p')
 	[ "$(printf '%s\n' "$doh_provider_sections" | wc -l)" -eq 2 ] || return 1
@@ -129,12 +141,18 @@ doh_providers_are_package_defaults() {
 	[ "$doh_provider_second_options" = "$(printf 'bootstrap_dns\nlisten_port\nresolver_url')" ] || \
 		[ "$doh_provider_second_options" = "$(printf 'bootstrap_dns\nresolver_url')" ] || return 1
 	[ "$(uci -q get "https-dns-proxy.$doh_provider_first.resolver_url")" = 'https://cloudflare-dns.com/dns-query' ] || return 1
-	[ "$(uci -q get "https-dns-proxy.$doh_provider_first.bootstrap_dns")" = '1.1.1.1,1.0.0.1,2606:4700:4700::1111,2606:4700:4700::1001' ] || return 1
+	case "$(uci -q get "https-dns-proxy.$doh_provider_first.bootstrap_dns")" in
+		'1.1.1.1,1.0.0.1,2606:4700:4700::1111,2606:4700:4700::1001'|'1.1.1.1,1.0.0.1') ;;
+		*) return 1 ;;
+	esac
 	if uci -q get "https-dns-proxy.$doh_provider_first.listen_port" >/dev/null; then
 		[ "$(uci -q get "https-dns-proxy.$doh_provider_first.listen_port")" = '5053' ] || return 1
 	fi
 	[ "$(uci -q get "https-dns-proxy.$doh_provider_second.resolver_url")" = 'https://dns.google/dns-query' ] || return 1
-	[ "$(uci -q get "https-dns-proxy.$doh_provider_second.bootstrap_dns")" = '8.8.8.8,8.8.4.4,2001:4860:4860::8888,2001:4860:4860::8844' ] || return 1
+	case "$(uci -q get "https-dns-proxy.$doh_provider_second.bootstrap_dns")" in
+		'8.8.8.8,8.8.4.4,2001:4860:4860::8888,2001:4860:4860::8844'|'8.8.8.8,8.8.4.4') ;;
+		*) return 1 ;;
+	esac
 	if uci -q get "https-dns-proxy.$doh_provider_second.listen_port" >/dev/null; then
 		[ "$(uci -q get "https-dns-proxy.$doh_provider_second.listen_port")" = '5054' ] || return 1
 	fi
@@ -152,9 +170,11 @@ if [ "$(uci -q get ax3200.defaults.doh_providers)" != '1' ]; then
 		doh_cfg=$(uci add https-dns-proxy https-dns-proxy)
 		uci set "https-dns-proxy.$doh_cfg.resolver_url=https://dns10.quad9.net/dns-query"
 		uci set "https-dns-proxy.$doh_cfg.bootstrap_dns=9.9.9.9,149.112.112.112,2620:fe::fe,2620:fe::9"
+		uci set "https-dns-proxy.$doh_cfg.listen_port=5055"
 		doh_cfg=$(uci add https-dns-proxy https-dns-proxy)
 		uci set "https-dns-proxy.$doh_cfg.resolver_url=https://unfiltered.adguard-dns.com/dns-query"
 		uci set "https-dns-proxy.$doh_cfg.bootstrap_dns=94.140.14.140,94.140.14.141,2a10:50c0::1:ff,2a10:50c0::2:ff"
+		uci set "https-dns-proxy.$doh_cfg.listen_port=5056"
 		uci -q commit https-dns-proxy
 	fi
 	touch /etc/config/ax3200

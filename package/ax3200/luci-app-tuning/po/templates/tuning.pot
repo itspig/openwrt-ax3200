@@ -19,6 +19,9 @@ msgstr ""
 msgid "A wired gaming PC gains nothing from this mode."
 msgstr ""
 
+msgid "AX3200 / Redmi AX6S"
+msgstr ""
+
 msgid "Active mode"
 msgstr ""
 
@@ -187,6 +190,9 @@ msgstr ""
 msgid "Slightly lower latency when the network is quiet: the CPU stays at its maximum clock (performance governor)."
 msgstr ""
 
+msgid "Support the project"
+msgstr ""
+
 msgid "The CPU stays at its maximum clock (performance governor): the router runs about 2 °C warmer."
 msgstr ""
 
@@ -275,4 +281,7 @@ msgid "software"
 msgstr ""
 
 msgid "steering %s"
+msgstr ""
+
+msgid "☕ Enjoying this build?"
 msgstr ""

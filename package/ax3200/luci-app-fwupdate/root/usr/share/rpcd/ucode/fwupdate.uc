@@ -1,31 +1,21 @@
 #!/usr/bin/env ucode
-// Firmware update check of the Xiaomi AX3200 / Redmi AX6S build: the LuCI page System ->
-// AX3200 / AX6S build updates and the notice on the Overview page. The check and the download
-// run in the background (/usr/libexec/fwupdate); the page polls status. The user's packages
+// Firmware update check of this build: the LuCI page AX3200 / Redmi AX6S -> Build updates and
+// the notice on the Overview page. The check and the download run in the background
+// (/usr/libexec/fwupdate); the page polls status. With "Keep my packages" the user's packages
 // are kept across an update by /usr/libexec/fwupdate-packages.
 
 'use strict';
 
 import { readfile, stat, access, unlink, popen } from 'fs';
 import { cursor } from 'uci';
+import { read_json, q, DIR, STATUS, DOWNLOAD, IMAGE, PART, RESTORE, LIST, CHECKING, STALE } from 'fwupdate.common';
+import { name as build_name, features, installed, support as build_support } from 'fwupdate.build';
+import { is_off, turn_off, turn_on } from 'fwupdate.onoff';
 
-const DIR = '/tmp/fwupdate';
-const IMAGE = DIR + '/firmware.bin';
-const CHECKING = DIR + '/checking';
-// a check or a download that has not finished after this long has died
-const STALE = 900;
 const PACKAGES = '/usr/libexec/fwupdate-packages';
 
-function read_json(file) {
-	const s = readfile(file);
-	if (s == null)
-		return null;
-	try {
-		return json(s);
-	}
-	catch (e) {
-		return null;
-	}
+function packages_enabled() {
+	return !!features.packages;
 }
 
 // the JSON a command prints, or null
@@ -43,15 +33,6 @@ function command_json(cmd) {
 	}
 }
 
-function installed() {
-	const s = readfile('/etc/ax3200_release') || '';
-	const get = (k) => {
-		const m = match(s, regexp('(^|\n)' + k + "='([^']*)'"));
-		return m ? m[2] : '';
-	};
-	return { release: get('RELEASE'), commit: get('COMMIT') };
-}
-
 // the shell returns at once and leaves cmd running on its own
 function background(cmd) {
 	system('(' + cmd + ') </dev/null >/dev/null 2>&1 &');
@@ -63,7 +44,7 @@ function running(file) {
 }
 
 function downloading() {
-	const dl = read_json(DIR + '/download.json');
+	const dl = read_json(DOWNLOAD);
 	return dl && dl.state == 'downloading' && time() - dl.started < STALE;
 }
 
@@ -71,19 +52,108 @@ function asu_installed() {
 	return access('/usr/share/luci/menu.d/luci-app-attendedsysupgrade.json') || access('/usr/bin/owut');
 }
 
+// the saved packages of a restore that is pending or waiting: the turn-off dialog lists them
+function restore_status() {
+	const rs = read_json(RESTORE);
+	if (rs && packages_enabled() && (rs.state in [ 'pending', 'waiting' ])) {
+		const list = read_json(LIST);
+		const names = [];
+		if (list && type(list.added) == 'array')
+			for (let p in list.added)
+				if (type(p) == 'object' && type(p.name) == 'string')
+					push(names, p.name);
+		rs.saved = names;
+	}
+	return rs;
+}
+
+// the support link: status.json's when the key is there, else the build's, else none
+function support() {
+	const st = read_json(STATUS);
+	if (st && type(st) == 'object' && ('support' in st))
+		return st.support;
+	return build_support || '';
+}
+
+// the updater package state for status; null without the feature or while off
+function updater_status() {
+	if (!features.self_update || is_off())
+		return null;
+	const st = read_json(DIR + '/updater.json');
+	const state = (type(st) == 'object') ? st : {};
+	const bad = read_json(features.cache ? '/usr/lib/fwupdate/bad.json' : DIR + '/bad.json');
+	const marks = (type(bad) == 'object') ? bad : {};
+	const m = read_json(DIR + '/updater/manifest.json');
+	let active = null;
+	if (type(m) == 'object' && type(m.tag) == 'string' && state.active == m.tag &&
+	    !(m.tag in marks))
+		active = m.tag;
+	const badlist = [];
+	for (let t in keys(marks))
+		push(badlist, t);
+	return {
+		active: active,
+		image: installed().release || '',
+		error: (type(state.error) == 'string') ? state.error : null,
+		bad: sort(badlist)
+	};
+}
+
+// the source of a file of the active updater package under htdocs/ or i18n/
+function package_source(path) {
+	if (type(path) != 'string' || !path ||
+	    (index(path, 'htdocs/') != 0 && index(path, 'i18n/') != 0) ||
+	    match(path, /[[:space:][:cntrl:]]/) || match(path, /\.\./))
+		return { error: 'builtin' };
+	const m = read_json(DIR + '/updater/manifest.json');
+	if (type(m) != 'object' || type(m.tag) != 'string' || type(m.files) != 'object' ||
+	    !(path in m.files))
+		return { error: 'builtin' };
+	const s = readfile(DIR + '/updater/' + path);
+	if (s == null)
+		return { error: 'builtin' };
+	return { tag: m.tag, source: s };
+}
+
+// runs the rpc command through the launcher; the launcher's deadline bounds the package code
+function call_rpc(method, args) {
+	const cmd = '/usr/libexec/fwupdate rpc ' + q((type(method) == 'string') ? method : '') + ' ' +
+		q(sprintf('%J', (type(args) == 'object') ? args : {}));
+	const p = popen(cmd + ' 2>/dev/null');
+	if (!p)
+		return { error: 'call' };
+	const out = p.read('all') || '';
+	const rc = p.close();
+	if (rc != 0)
+		return { error: 'call' };
+	try {
+		const a = json(out);
+		return (a != null) ? a : { error: 'call' };
+	}
+	catch (e) {
+		return { error: 'call' };
+	}
+}
+
 function status() {
+	if (is_off())
+		return { off: true, installed: installed(), build: { name: build_name, features: features },
+			support: support() };
 	const c = cursor();
 	const asu = asu_installed() ? true : false;
-	const dl = read_json(DIR + '/download.json');
+	const dl = read_json(DOWNLOAD);
 	if (dl && dl.state == 'downloading') {
-		const s = stat(DIR + '/firmware.part');
+		const s = stat(PART);
 		dl.done = s ? s.size : 0;
 		if (time() - dl.started >= STALE)
 			dl.state = 'error', dl.error = 'stalled';
 	}
-	return {
+	const res = {
+		off: false,
 		installed: installed(),
-		status: read_json(DIR + '/status.json'),
+		build: { name: build_name, features: features },
+		support: support(),
+		status: read_json(STATUS),
 		download: dl,
 		checking: running(CHECKING),
 		settings: {
@@ -93,10 +163,14 @@ function status() {
 		},
 		asu: asu,
 		asu_alerts: asu && c.get('attendedsysupgrade', 'client', 'login_check_for_upgrades') != '0',
-		packages: read_json('/etc/fwupdate/restore.json'),
+		packages: restore_status(),
 		// the time of the last boot: whether the restart after a restore has happened yet
 		booted: +(match(readfile('/proc/stat') || '', /\nbtime ([0-9]+)/) || [ 0, 0 ])[1]
 	};
+	const us = updater_status();
+	if (us != null)
+		res.updater = us;
+	return res;
 }
 
 // max_age: no new check while the last one succeeded at most this many seconds ago; the age is
@@ -105,7 +179,7 @@ function check(max_age) {
 	if (running(CHECKING))
 		return { result: 'busy' };
 	if (max_age > 0) {
-		const st = read_json(DIR + '/status.json');
+		const st = read_json(STATUS);
 		const age = st ? time() - st.checked : -1;
 		if (st && !st.error && age >= 0 && age <= max_age)
 			return { result: 'fresh' };
@@ -118,7 +192,7 @@ function check(max_age) {
 function download() {
 	if (downloading())
 		return { result: 'busy' };
-	const st = read_json(DIR + '/status.json');
+	const st = read_json(STATUS);
 	if (!st || !st.latest)
 		return { error: 'no_release' };
 	if (st.method == 'manual')
@@ -128,8 +202,8 @@ function download() {
 }
 
 function upgrade(keep, packages) {
-	const st = read_json(DIR + '/status.json');
-	const dl = read_json(DIR + '/download.json');
+	const st = read_json(STATUS);
+	const dl = read_json(DOWNLOAD);
 
 	if (!st || !st.latest || !dl || dl.state != 'ready' || dl.tag != st.latest.tag ||
 	    dl.sha256 != st.latest.sysupgrade.sha256 || !access(IMAGE))
@@ -138,12 +212,13 @@ function upgrade(keep, packages) {
 		return { error: 'manual' };
 
 	keep = keep && st.method != 'reset' && dl.allow_backup;
-	// without the settings the list of packages is not kept either
-	if (keep && packages) {
+	// without the settings the list of packages is not kept either; a build without the
+	// feature ignores the request
+	if (keep && packages && packages_enabled()) {
 		if (system([ PACKAGES, 'request', st.latest.tag ]) != 0)
 			return { error: 'packages' };
 	}
-	else {
+	else if (packages_enabled()) {
 		system([ PACKAGES, 'forget' ]);
 	}
 	// sysupgrade does not return: start it after the reply has been sent
@@ -172,39 +247,83 @@ function discard() {
 	if (downloading())
 		return { result: 'busy' };
 	unlink(IMAGE);
-	unlink(DIR + '/firmware.part');
-	unlink(DIR + '/download.json');
+	unlink(PART);
+	unlink(DOWNLOAD);
 	return { result: 'ok' };
 }
 
 function packages_command(cmd) {
+	if (!packages_enabled())
+		return { error: 'disabled' };
 	return { result: (system([ PACKAGES, cmd ]) == 0) ? 'ok' : 'error' };
+}
+
+// the switch of the whole module: off, or on and a check at once
+function set_module(on) {
+	if (!on) {
+		const res = turn_off();
+		return res ? { error: res } : { result: 'ok' };
+	}
+	// on already: change nothing, in particular keep the user's enabled and notify settings
+	if (!is_off())
+		return { result: 'ok' };
+	turn_on();
+	check(0);
+	return { result: 'ok' };
+}
+
+// while the module is off every method but status and module refuses before it does anything
+function only_on(fn) {
+	return (req) => is_off() ? { error: 'off' } : fn(req);
+}
+
+// source and call: disabled without the self-update feature, off while the module is off
+function feature_on(fn) {
+	return (req) => !features.self_update ? { error: 'disabled' } : (is_off() ? { error: 'off' } : fn(req));
 }
 
 const methods = {
 	status: { call: () => status() },
+	module: {
+		args: { on: false },
+		call: (req) => set_module(req.args.on ? true : false)
+	},
 	check: {
 		args: { max_age: 0 },
-		call: (req) => check(req.args.max_age)
+		call: only_on((req) => check(req.args.max_age))
 	},
-	download: { call: () => download() },
-	discard: { call: () => discard() },
+	download: { call: only_on(() => download()) },
+	discard: { call: only_on(() => discard()) },
 	upgrade: {
 		args: { keep: false, packages: false },
-		call: (req) => upgrade(req.args.keep ? true : false, req.args.packages ? true : false)
+		call: only_on((req) => upgrade(req.args.keep ? true : false, req.args.packages ? true : false))
 	},
 	// the packages the user added to or removed from the image
-	packages: { call: () => command_json(PACKAGES + ' list') || { error: 'list' } },
+	packages: {
+		call: only_on(() => packages_enabled()
+			? (command_json(PACKAGES + ' list') || { error: 'list' })
+			: { error: 'disabled' })
+	},
 	// before a settings backup, so that the archive holds the current list
-	packages_save: { call: () => packages_command('save') },
-	packages_retry: { call: () => packages_command('retry') },
-	packages_cancel: { call: () => packages_command('cancel') },
-	packages_dismiss: { call: () => packages_command('dismiss') },
+	packages_save: { call: only_on(() => packages_command('save')) },
+	packages_retry: { call: only_on(() => packages_command('retry')) },
+	packages_cancel: { call: only_on(() => packages_command('cancel')) },
+	packages_dismiss: { call: only_on(() => packages_command('dismiss')) },
 	skip: {
 		args: { tag: '' },
-		call: (req) => skip(req.args.tag)
+		call: only_on((req) => skip(req.args.tag))
 	},
-	asu_off: { call: () => asu_off() }
+	asu_off: { call: only_on(() => asu_off()) },
+	// the source of a page or notice file of the active updater package
+	source: {
+		args: { path: '' },
+		call: feature_on((req) => package_source(req.args.path))
+	},
+	// a method of the active updater package's command code
+	call: {
+		args: { method: '', args: {} },
+		call: feature_on((req) => call_rpc(req.args.method, req.args.args))
+	}
 };
 
 return { 'luci.fwupdate': methods };

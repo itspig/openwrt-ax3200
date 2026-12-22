@@ -1,0 +1,13 @@
+#!/bin/sh
+# MaoFan as the default LuCI theme (instead of the stock Bootstrap / Footstrap).
+# Only replaces the stock default, so a theme the user picked is never overwritten.
+# Runs before 99-custom-settings, whose Footstrap default (bootstrap -> footstrap)
+# then finds nothing left to do.
+[ -f /usr/share/ucode/luci/template/themes/maofan/header.ut ] || exit 0
+base="$(uci -q get luci.main.mediaurlbase)"
+if [ "$base" = "/luci-static/bootstrap" ] || [ "$base" = "/luci-static/footstrap" ] || [ -z "$base" ]; then
+	uci set luci.themes.Maofan='/luci-static/maofan'
+	uci set luci.main.mediaurlbase='/luci-static/maofan'
+	uci commit luci
+fi
+exit 0
